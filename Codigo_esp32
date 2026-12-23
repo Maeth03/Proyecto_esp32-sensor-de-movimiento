@@ -1,0 +1,252 @@
+#include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// ====== CONECTA A RED WI-FI ======
+const char* ssid = "REDMI Note 15 Pro";
+const char* password = "1natalia_15";
+// ====================================
+
+#define PIRPIN 27
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+WebServer server(80);
+
+bool movimiento = false;
+bool anterior = false;
+int contador = 0;
+unsigned long ultimoEvento = 0;
+unsigned long historial[5] = {0, 0, 0, 0, 0};
+int nHistorial = 0;
+
+// ================== PAGINA WEB ==================
+const char PAGINA[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detector de Movimiento ESP32</title>
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;min-height:100vh;padding:20px 14px 40px;
+  font-family:'Segoe UI',Roboto,Arial,sans-serif;color:#fff;text-align:center;
+  background:linear-gradient(135deg,#1a1a2e,#16213e,#0f3460,#533483);
+  background-size:300% 300%;animation:fondo 14s ease infinite;
+}
+@keyframes fondo{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+h1{margin:6px 0 2px;font-size:26px;letter-spacing:1px}
+.sub{opacity:.75;font-size:14px;margin-bottom:18px}
+.wrap{max-width:460px;margin:0 auto}
+.status{
+  border-radius:24px;padding:28px 16px;margin-bottom:18px;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);transition:all .4s;
+}
+.status .emoji{font-size:64px;line-height:1.1}
+.status .texto{font-size:30px;font-weight:800;margin-top:6px;letter-spacing:1px}
+.status .peq{font-size:14px;opacity:.9;margin-top:4px}
+.ok{background:linear-gradient(135deg,#11998e,#38ef7d)}
+.alerta{background:linear-gradient(135deg,#f12711,#f5af19);animation:pulso .8s infinite}
+@keyframes pulso{0%{transform:scale(1)}50%{transform:scale(1.04)}100%{transform:scale(1)}}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+.card{border-radius:20px;padding:18px 10px;box-shadow:0 8px 22px rgba(0,0,0,.4)}
+.card .ico{font-size:30px}
+.card .num{font-size:30px;font-weight:800;margin:4px 0}
+.card .et{font-size:13px;opacity:.9;text-transform:uppercase;letter-spacing:1px}
+.c1{background:linear-gradient(135deg,#8e2de2,#4a00e0)}
+.c2{background:linear-gradient(135deg,#00c6ff,#0072ff)}
+.c3{background:linear-gradient(135deg,#ff512f,#dd2476)}
+.c4{background:linear-gradient(135deg,#f7971e,#ffd200);color:#3b2a00}
+.hist{background:rgba(255,255,255,.1);backdrop-filter:blur(6px);border-radius:20px;padding:16px;margin-top:6px;text-align:left}
+.hist h3{margin:0 0 10px;text-align:center}
+.item{padding:10px 12px;margin:8px 0;border-radius:12px;background:rgba(255,255,255,.12);border-left:6px solid #ffd200;font-size:15px}
+.item:nth-child(2){border-left-color:#ff512f}
+.item:nth-child(3){border-left-color:#38ef7d}
+.item:nth-child(4){border-left-color:#00c6ff}
+.item:nth-child(5){border-left-color:#8e2de2}
+.vacio{opacity:.7;text-align:center;font-size:14px;padding:8px}
+.pie{margin-top:18px;font-size:13px;opacity:.7}
+.punto{display:inline-block;width:10px;height:10px;border-radius:50%;background:#38ef7d;margin-right:6px;animation:parpadeo 1.2s infinite}
+.off .punto{background:#f12711;animation:none}
+@keyframes parpadeo{50%{opacity:.2}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>&#128065; Detector de Movimiento</h1>
+  <div class="sub">ESP32 + Sensor PIR + Pantalla OLED</div>
+
+  <div id="estado" class="status ok">
+    <div class="emoji" id="emoji">&#128564;</div>
+    <div class="texto" id="texto">Todo tranquilo</div>
+    <div class="peq" id="peq">Sin movimiento</div>
+  </div>
+
+  <div class="grid">
+    <div class="card c1"><div class="ico">&#128200;</div><div class="num" id="cont">0</div><div class="et">Detecciones</div></div>
+    <div class="card c2"><div class="ico">&#9201;&#65039;</div><div class="num" id="ultimo">--</div><div class="et">Ultimo movimiento</div></div>
+    <div class="card c3"><div class="ico">&#128267;</div><div class="num" id="uptime">--</div><div class="et">Tiempo encendido</div></div>
+    <div class="card c4"><div class="ico">&#128246;</div><div class="num" id="rssi">--</div><div class="et">Senal WiFi</div></div>
+  </div>
+
+  <div class="hist">
+    <h3>&#128337; Ultimos movimientos</h3>
+    <div id="lista"><div class="vacio">Todavia no hay movimientos</div></div>
+  </div>
+
+  <div class="pie" id="pie"><span class="punto"></span>Conectando...</div>
+</div>
+
+<script>
+function fmt(s){
+  if(s<0) return '--';
+  if(s<60) return s+' s';
+  if(s<3600) return Math.floor(s/60)+' min';
+  return Math.floor(s/3600)+' h '+Math.floor((s%3600)/60)+' m';
+}
+async function actualizar(){
+  const pie=document.getElementById('pie');
+  try{
+    const r=await fetch('/datos');
+    const d=await r.json();
+    const est=document.getElementById('estado');
+    if(d.mov){
+      est.className='status alerta';
+      document.getElementById('emoji').innerHTML='&#128680;';
+      document.getElementById('texto').textContent='MOVIMIENTO!';
+      document.getElementById('peq').textContent='Alguien esta cerca del sensor';
+    }else{
+      est.className='status ok';
+      document.getElementById('emoji').innerHTML='&#128564;';
+      document.getElementById('texto').textContent='Todo tranquilo';
+      document.getElementById('peq').textContent='Sin movimiento';
+    }
+    document.getElementById('cont').textContent=d.count;
+    document.getElementById('ultimo').textContent=d.ultimo<0?'Nunca':fmt(d.ultimo);
+    document.getElementById('uptime').textContent=fmt(d.uptime);
+    document.getElementById('rssi').textContent=d.rssi+' dBm';
+    const lista=document.getElementById('lista');
+    if(d.hist.length===0){
+      lista.innerHTML='<div class="vacio">Todavia no hay movimientos</div>';
+    }else{
+      lista.innerHTML=d.hist.map(function(s,i){
+        return '<div class="item">&#128694; Movimiento detectado hace '+fmt(s)+'</div>';
+      }).join('');
+    }
+    pie.className='pie';
+    pie.innerHTML='<span class="punto"></span>Conectado - actualizando en vivo';
+  }catch(e){
+    pie.className='pie off';
+    pie.innerHTML='<span class="punto"></span>Sin conexion con el ESP32';
+  }
+}
+setInterval(actualizar,1000);
+actualizar();
+</script>
+</body>
+</html>
+)rawliteral";
+// ================================================
+
+void handleRoot() {
+  server.send_P(200, "text/html", PAGINA);
+}
+
+void handleDatos() {
+  unsigned long ahora = millis();
+  String json = "{";
+  json += "\"mov\":" + String(movimiento ? 1 : 0) + ",";
+  json += "\"count\":" + String(contador) + ",";
+  if (ultimoEvento == 0) json += "\"ultimo\":-1,";
+  else json += "\"ultimo\":" + String((ahora - ultimoEvento) / 1000) + ",";
+  json += "\"uptime\":" + String(ahora / 1000) + ",";
+  json += "\"rssi\":" + String(WiFi.RSSI()) + ",";
+  json += "\"hist\":[";
+  for (int i = 0; i < nHistorial; i++) {
+    if (i > 0) json += ",";
+    json += String((ahora - historial[i]) / 1000);
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+void registrarEvento() {
+  for (int i = 4; i > 0; i--) historial[i] = historial[i - 1];
+  historial[0] = millis();
+  if (nHistorial < 5) nHistorial++;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIRPIN, INPUT);
+
+  // Busca la direccion real de la OLED (0x3C o 0x3D)
+  Wire.begin(21, 22);
+  delay(200);
+  byte dir = 0;
+  for (byte a = 0x3C; a <= 0x3D; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) { dir = a; break; }
+  }
+  if (dir == 0) {
+    Serial.println("*** OLED NO DETECTADA: revisa cables SDA, SCL, VCC y GND ***");
+    dir = 0x3C;
+  } else {
+    Serial.print("OLED detectada en 0x");
+    Serial.println(dir, HEX);
+  }
+  display.begin(SSD1306_SWITCHCAPVCC, dir);
+
+  display.clearDisplay();
+  display.setTextColor(WHITE);
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.println("Conectando WiFi...");
+  display.display();
+
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+
+  server.on("/", handleRoot);
+  server.on("/datos", handleDatos);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  movimiento = digitalRead(PIRPIN);
+
+  if (movimiento && !anterior) {
+    contador++;
+    ultimoEvento = millis();
+    registrarEvento();
+  }
+  anterior = movimiento;
+
+  static unsigned long last = 0;
+  if (millis() - last > 300) {
+    last = millis();
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println(WiFi.localIP());
+    display.setTextSize(2);
+    display.setCursor(0, 20);
+    display.println(movimiento ? "MOVIMIENTO" : "Libre");
+    display.setTextSize(1);
+    display.setCursor(0, 50);
+    display.print("Detecciones: ");
+    display.print(contador);
+    display.display();
+  }
+}
